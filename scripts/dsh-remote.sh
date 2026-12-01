@@ -18,6 +18,7 @@ if is_termux; then
   SOCKET_PATH="${TERMUX_PREFIX}/var/run/dsh-remote/controller.sock"
   SVDIR="${TERMUX_PREFIX}/var/service"
   SVLOG_DIR="${TERMUX_PREFIX}/var/log/sv"
+  export SVDIR
   UNIT_DIR=""
 else
   TERMUX_PREFIX=""
@@ -239,6 +240,14 @@ svc_log_dir() {
   printf '%s/dsh-remote-%s\n' "${SVLOG_DIR}" "$1"
 }
 
+logs_hint() {
+  if [[ -n ${TERMUX_PREFIX} ]]; then
+    printf '%s' "$(svc_log_dir "$1")/current"
+  else
+    printf 'journalctl -u dsh-remote-%s' "$1"
+  fi
+}
+
 systemd_write_unit() {
   local role="$1" unit runtime=""
   unit=$(unit_path "${role}")
@@ -287,13 +296,14 @@ EOF
 
 sv_call() {
   local action="$1" name="$2"
-  if sv "${action}" "${name}" 2>/dev/null; then
+  if sv "${action}" "${name}"; then
     return 0
   fi
   if command -v service-daemon >/dev/null 2>&1; then
+    msg "启动 termux-services 后台守护"
     service-daemon start >/dev/null 2>&1 || true
     sleep 1
-    sv "${action}" "${name}" 2>/dev/null && return 0
+    sv "${action}" "${name}" && return 0
   fi
   msg "sv ${action} ${name} 失败：请重启 Termux 会话后重试"
   return 1
@@ -311,7 +321,7 @@ termux_deploy() {
     sv_call up "${name}" || true
   fi
   sleep 1
-  sv status "${name}" || true
+  sv status "${name}" || return 1
 }
 
 systemd_deploy() {
@@ -319,9 +329,10 @@ systemd_deploy() {
   systemd_write_unit "${role}"
   systemctl daemon-reload
   systemctl enable "${unit}" >/dev/null 2>&1 || true
-  systemctl restart "${unit}"
+  systemctl restart "${unit}" || true
   sleep 1
   systemctl --no-pager --lines=0 status "${unit}" || true
+  systemctl is-active --quiet "${unit}"
 }
 
 deploy_service() {
@@ -448,7 +459,10 @@ configure_controller() {
   fi
   listen=$(normalize_addr "${listen}")
   write_controller_config "${listen}" "${relay_normalized}" "${psk}"
-  deploy_service controller
+  if ! deploy_service controller; then
+    msg "服务未运行，请查看日志：$(logs_hint controller)"
+    return 1
+  fi
   msg "部署完成"
 }
 
@@ -471,7 +485,10 @@ configure_relay() {
   psk=$(ask_psk "$(config_value relay psk)")
   listen=$(normalize_addr "${listen}")
   write_relay_config "${listen}" "${id}" "${psk}" "${local_enabled}"
-  deploy_service relay
+  if ! deploy_service relay; then
+    msg "服务未运行，请查看日志：$(logs_hint relay)"
+    return 1
+  fi
   msg "部署完成"
 }
 
@@ -499,7 +516,10 @@ configure_agent() {
   psk="${psk:-${old_psk}}"
   [[ -n ${psk} ]] || die "PSK 不能为空"
   write_agent_config "$(normalize_addr "${connect}")" "${id}" "${psk}"
-  deploy_service agent
+  if ! deploy_service agent; then
+    msg "服务未运行，请查看日志：$(logs_hint agent)"
+    return 1
+  fi
   msg "部署完成"
 }
 
