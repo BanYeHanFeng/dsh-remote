@@ -1,22 +1,62 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BIN_PATH="/usr/local/bin/dsh-remote"
-ETC_DIR="/etc/dsh-remote"
-UNIT_DIR="/etc/systemd/system"
-SOCKET_PATH="/run/dsh-remote/controller.sock"
-DEFAULT_PORT="7443"
 REPO="BanYeHanFeng/dsh-remote"
+DEFAULT_PORT="7443"
 
 msg() { printf '%s\n' "$*" >&2; }
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
 
+is_termux() {
+  [[ -n ${TERMUX_VERSION:-} || -d /data/data/com.termux/files/usr ]]
+}
+
+if is_termux; then
+  TERMUX_PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+  BIN_PATH="${TERMUX_PREFIX}/bin/dsh-remote"
+  ETC_DIR="${TERMUX_PREFIX}/etc/dsh-remote"
+  SOCKET_PATH="${TERMUX_PREFIX}/var/run/dsh-remote/controller.sock"
+  SVDIR="${TERMUX_PREFIX}/var/service"
+  SVLOG_DIR="${TERMUX_PREFIX}/var/log/sv"
+  UNIT_DIR=""
+else
+  TERMUX_PREFIX=""
+  BIN_PATH="/usr/local/bin/dsh-remote"
+  ETC_DIR="/etc/dsh-remote"
+  SOCKET_PATH="/run/dsh-remote/controller.sock"
+  SVDIR=""
+  SVLOG_DIR=""
+  UNIT_DIR="/etc/systemd/system"
+fi
+
 need_root() {
+  [[ -z ${TERMUX_PREFIX} ]] || return 0
   [[ ${EUID} -eq 0 ]] || die "需要 root 权限，请用 sudo 运行本脚本"
 }
 
 need_tty() {
   [[ -t 0 ]] || die "交互菜单需要终端，请改用子命令与参数（见 --help）"
+}
+
+ensure_dep() {
+  local command_name="$1" package="$2"
+  command -v "${command_name}" >/dev/null 2>&1 && return 0
+  if [[ -z ${TERMUX_PREFIX} ]]; then
+    die "缺少 ${command_name}，请先安装（如 apt install ${package}）"
+  fi
+  msg "安装依赖：${package}"
+  pkg install -y "${package}" >/dev/null 2>&1 || die "安装 ${package} 失败"
+  command -v "${command_name}" >/dev/null 2>&1 || die "装完 ${package} 仍找不到 ${command_name}"
+}
+
+default_node_id() {
+  local name=""
+  if [[ -n ${TERMUX_PREFIX} ]] && command -v getprop >/dev/null 2>&1; then
+    name=$(getprop ro.product.model 2>/dev/null || true)
+  fi
+  [[ -n ${name} ]] || name=$(hostname 2>/dev/null || true)
+  [[ -n ${name} ]] || name=$(cat /proc/sys/kernel/hostname 2>/dev/null || true)
+  printf '%s' "${name:-node}" | tr -d ' \t:/'
 }
 
 ask_menu() {
@@ -111,7 +151,8 @@ install_binary() {
     aarch64 | arm64) arch="aarch64" ;;
     *) die "不支持的架构：$(uname -m)" ;;
   esac
-  command -v zstd >/dev/null 2>&1 || die "解包需要 zstd，请先安装（如 apt install zstd）"
+  ensure_dep curl curl
+  ensure_dep zstd zstd
   asset="dsh-remote-linux-${arch}.tar.zst"
   url=$(asset_url "${asset}") || die "找不到发布产物：${asset}，请先在仓库 Actions 中发布一次"
   msg "下载二进制：${url}"
@@ -124,9 +165,13 @@ install_binary() {
     rm -rf "${tmp}"
     die "解包失败：${url}"
   fi
-  install -m 0755 "${tmp}/dsh-remote" "${BIN_PATH}.new"
+  cp -f "${tmp}/dsh-remote" "${BIN_PATH}.new"
+  chmod 0755 "${BIN_PATH}.new"
   mv -f "${BIN_PATH}.new" "${BIN_PATH}"
   rm -rf "${tmp}"
+  if ! "${BIN_PATH}" --version >/dev/null 2>&1; then
+    die "二进制无法在本机执行：${BIN_PATH}"
+  fi
   msg "二进制就绪：${BIN_PATH}"
 }
 
@@ -186,11 +231,17 @@ unit_path() {
   printf '%s/dsh-remote-%s.service\n' "${UNIT_DIR}" "$1"
 }
 
-write_unit() {
-  local role="$1"
-  local unit
+svc_dir() {
+  printf '%s/dsh-remote-%s\n' "${SVDIR}" "$1"
+}
+
+svc_log_dir() {
+  printf '%s/dsh-remote-%s\n' "${SVLOG_DIR}" "$1"
+}
+
+systemd_write_unit() {
+  local role="$1" unit runtime=""
   unit=$(unit_path "${role}")
-  local runtime=""
   if [[ ${role} == "controller" ]]; then
     runtime=$'RuntimeDirectory=dsh-remote\nRuntimeDirectoryMode=0700'
   fi
@@ -212,38 +263,112 @@ LimitNOFILE=65535
 WantedBy=multi-user.target
 EOF
   chmod 0644 "${unit}"
-  systemctl daemon-reload
   msg "已写入 ${unit}"
 }
 
-deploy_service() {
-  local role="$1"
-  write_unit "${role}"
-  systemctl enable "dsh-remote-${role}.service" >/dev/null 2>&1 || true
-  systemctl restart "dsh-remote-${role}.service"
-  sleep 1
-  systemctl --no-pager --lines=0 status "dsh-remote-${role}.service" || true
+termux_write_sv() {
+  local role="$1" dir log
+  dir=$(svc_dir "${role}")
+  log=$(svc_log_dir "${role}")
+  mkdir -p "${dir}/log" "${log}"
+  cat >"${dir}/run" <<EOF
+#!${TERMUX_PREFIX}/bin/sh
+exec 2>&1
+exec ${BIN_PATH} ${role} --config ${ETC_DIR}/${role}.toml
+EOF
+  cat >"${dir}/log/run" <<EOF
+#!${TERMUX_PREFIX}/bin/sh
+exec svlogd -tt ${log}
+EOF
+  chmod 0755 "${dir}/run" "${dir}/log/run"
+  rm -f "${dir}/down"
+  msg "已写入 ${dir}/run"
 }
 
-config_value() {
-  local file="${ETC_DIR}/$1.toml"
-  [[ -f ${file} ]] || return 0
-  sed -n "s/^$2 = \"\(.*\)\"\$/\1/p" "${file}"
-}
-
-update_role() {
-  local role="$1"
-  if [[ ! -f "${ETC_DIR}/${role}.toml" ]]; then
-    msg "未找到 ${ETC_DIR}/${role}.toml，请先执行「安装」"
-    return 1
+sv_call() {
+  local action="$1" name="$2"
+  if sv "${action}" "${name}" 2>/dev/null; then
+    return 0
   fi
-  install_binary
-  deploy_service "${role}"
+  if command -v service-daemon >/dev/null 2>&1; then
+    service-daemon start >/dev/null 2>&1 || true
+    sleep 1
+    sv "${action}" "${name}" 2>/dev/null && return 0
+  fi
+  msg "sv ${action} ${name} 失败：请重启 Termux 会话后重试"
+  return 1
 }
 
-service_action() {
-  local role="$1" action="$2"
-  local unit="dsh-remote-${role}.service"
+termux_deploy() {
+  local role="$1" name="dsh-remote-$1"
+  ensure_dep sv termux-services
+  ensure_dep svlogd runit
+  termux_write_sv "${role}"
+  sleep 1
+  if sv status "${name}" >/dev/null 2>&1; then
+    sv_call restart "${name}" || true
+  else
+    sv_call up "${name}" || true
+  fi
+  sleep 1
+  sv status "${name}" || true
+}
+
+systemd_deploy() {
+  local role="$1" unit="dsh-remote-$1.service"
+  systemd_write_unit "${role}"
+  systemctl daemon-reload
+  systemctl enable "${unit}" >/dev/null 2>&1 || true
+  systemctl restart "${unit}"
+  sleep 1
+  systemctl --no-pager --lines=0 status "${unit}" || true
+}
+
+deploy_service() {
+  if [[ -n ${TERMUX_PREFIX} ]]; then
+    termux_deploy "$1"
+  else
+    systemd_deploy "$1"
+  fi
+}
+
+termux_action() {
+  local role="$1" action="$2" name="dsh-remote-$1"
+  case ${action} in
+    status)
+      if [[ ! -d $(svc_dir "${role}") ]]; then
+        msg "${name} 未安装，请先执行「安装」"
+        return 1
+      fi
+      ensure_dep sv termux-services
+      sv status "${name}" || true
+      ;;
+    start | stop | restart)
+      ensure_dep sv termux-services
+      sv_call "${action}" "${name}"
+      ;;
+    logs)
+      local log
+      log="$(svc_log_dir "${role}")/current"
+      if [[ ! -f ${log} ]]; then
+        msg "暂无日志：${log}"
+        return 1
+      fi
+      trap '' INT
+      (trap - INT; tail -n 100 -f "${log}") || true
+      trap - INT
+      ;;
+    uninstall)
+      ensure_dep sv termux-services
+      sv down "${name}" >/dev/null 2>&1 || true
+      rm -rf "$(svc_dir "${role}")"
+      msg "已停止并移除 $(svc_dir "${role}")（配置、日志与二进制保留）"
+      ;;
+  esac
+}
+
+systemd_action() {
+  local role="$1" action="$2" unit="dsh-remote-$1.service"
   if [[ ! -f $(unit_path "${role}") ]]; then
     msg "${unit} 未安装，请先执行「安装」"
     return 1
@@ -266,6 +391,30 @@ service_action() {
       systemctl is-active "${unit}" >&2 || true
       ;;
   esac
+}
+
+service_action() {
+  if [[ -n ${TERMUX_PREFIX} ]]; then
+    termux_action "$1" "$2"
+  else
+    systemd_action "$1" "$2"
+  fi
+}
+
+config_value() {
+  local file="${ETC_DIR}/$1.toml"
+  [[ -f ${file} ]] || return 0
+  sed -n "s/^$2 = \"\(.*\)\"\$/\1/p" "${file}"
+}
+
+update_role() {
+  local role="$1"
+  if [[ ! -f "${ETC_DIR}/${role}.toml" ]]; then
+    msg "未找到 ${ETC_DIR}/${role}.toml，请先执行「安装」"
+    return 1
+  fi
+  install_binary
+  deploy_service "${role}"
 }
 
 ask_psk() {
@@ -317,7 +466,7 @@ configure_relay() {
   id=""
   if ask_yesno "是否允许控制端在中继本机上执行命令？\n（开启后中继本机会以节点形式出现在节点列表）" "${default_local}"; then
     local_enabled=1
-    id=$(ask_input "中继本机作为节点时使用的标识" "${old_id:-$(hostname)}")
+    id=$(ask_input "中继本机作为节点时使用的标识" "${old_id:-$(default_node_id)}")
   fi
   psk=$(ask_psk "$(config_value relay psk)")
   listen=$(normalize_addr "${listen}")
@@ -336,9 +485,9 @@ configure_agent() {
   [[ -n ${connect} ]] || die "接入地址不能为空"
   id="${AGENT_ID:-}"
   if [[ -z ${id} && -t 0 ]]; then
-    id=$(ask_input "节点标识（用于在控制端区分不同机器）" "${old_id:-$(hostname)}")
+    id=$(ask_input "节点标识（用于在控制端区分不同机器）" "${old_id:-$(default_node_id)}")
   fi
-  id="${id:-${old_id:-$(hostname)}}"
+  id="${id:-${old_id:-$(default_node_id)}}"
   psk="${AGENT_PSK:-}"
   prompt="请输入与控制端/中继一致的 PSK"
   if [[ -n ${old_psk} ]]; then
@@ -427,6 +576,9 @@ agent 专用选项：
   --connect <地址>        控制端或中继地址
   --psk <密钥>            预共享密钥
   --id <节点标识>         节点标识，默认主机名
+
+运行环境：
+  Linux（systemd）或 Termux（termux-services/runit，脚本自动安装并适配）
 EOF
 }
 

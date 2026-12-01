@@ -3,9 +3,36 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
-pub const ETC_DIR: &str = "/etc/dsh-remote";
-pub const DEFAULT_SOCKET: &str = "/run/dsh-remote/controller.sock";
 pub const DEFAULT_PORT: u16 = 7443;
+
+fn termux_prefix() -> Option<PathBuf> {
+    if let Some(prefix) = std::env::var_os("PREFIX") {
+        let path = PathBuf::from(prefix);
+        if path.join("etc").is_dir() {
+            return Some(path);
+        }
+    }
+    let fallback = PathBuf::from("/data/data/com.termux/files/usr");
+    fallback.is_dir().then_some(fallback)
+}
+
+pub fn etc_dir() -> PathBuf {
+    match termux_prefix() {
+        Some(prefix) => prefix.join("etc").join("dsh-remote"),
+        None => PathBuf::from("/etc/dsh-remote"),
+    }
+}
+
+pub fn default_socket() -> PathBuf {
+    match termux_prefix() {
+        Some(prefix) => prefix
+            .join("var")
+            .join("run")
+            .join("dsh-remote")
+            .join("controller.sock"),
+        None => PathBuf::from("/run/dsh-remote/controller.sock"),
+    }
+}
 
 #[derive(Debug, Default, Deserialize)]
 pub struct FileConfig {
@@ -22,7 +49,7 @@ pub fn load(explicit: Option<&Path>, role: &str) -> Result<FileConfig> {
     if let Some(path) = explicit {
         return read(path);
     }
-    let default = PathBuf::from(ETC_DIR).join(format!("{}.toml", role));
+    let default = etc_dir().join(format!("{}.toml", role));
     if default.exists() {
         return read(&default);
     }
@@ -75,7 +102,7 @@ pub fn resolve_socket(explicit: Option<PathBuf>, config: Option<&Path>) -> PathB
             return path;
         }
     }
-    PathBuf::from(DEFAULT_SOCKET)
+    default_socket()
 }
 
 pub fn pick_string(cli: Option<String>, file: Option<String>) -> Option<String> {

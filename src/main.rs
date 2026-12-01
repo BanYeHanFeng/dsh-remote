@@ -175,7 +175,7 @@ async fn run_controller(config_path: Option<PathBuf>, args: ControllerArgs) -> R
     let socket = args
         .socket
         .or(file.socket)
-        .unwrap_or_else(|| PathBuf::from(config::DEFAULT_SOCKET));
+        .unwrap_or_else(config::default_socket);
     let opts = controller::ControllerOptions {
         listen: listen.map(|addr| config::with_port(&addr)),
         relay: relay.map(|addr| config::with_port(&addr)),
