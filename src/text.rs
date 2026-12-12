@@ -1,5 +1,5 @@
 pub const TRUNCATED: &str =
-    "<输出已截断> 为节省上下文只返回了一部分输出，建议用 grep -n / head / tail 缩小范围再重试";
+    "<输出已截断> 为节省上下文只返回了一部分输出，建议先用 grep -n 定位行号再重试";
 pub const STDERR_LABEL: &str = "[标准错误]";
 pub const NO_OUTPUT: &str = "（这条命令没有任何输出）";
 

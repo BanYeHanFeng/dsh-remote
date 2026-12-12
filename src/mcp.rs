@@ -107,13 +107,13 @@ fn tools_json() -> Value {
         },
         {
             "name": "remote_bash",
-            "description": "在指定节点执行一次性 bash -c 命令：每次都是独立进程，不保留 cd 与 export 状态，超过超时时间会被整组终止",
+            "description": "在指定节点执行一条 bash -c 命令；每次调用都是独立进程，不保留 cd 与 export 状态，超时后整组终止",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "node": {"type": "string", "description": "目标节点标识"},
-                    "command": {"type": "string", "description": "要执行的 bash 命令"},
-                    "workdir": {"type": "string", "description": "可选，命令的工作目录"},
+                    "command": {"type": "string", "description": "要执行的命令"},
+                    "workdir": {"type": "string", "description": "这条命令在节点上的工作目录；省略则用节点上 agent 进程的工作目录，相对路径也基于它"},
                     "timeout_secs": {"type": "integer", "description": "可选，超时秒数，默认 300"}
                 },
                 "required": ["node", "command"]
