@@ -91,7 +91,7 @@ fn initialize_result(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": {"tools": {}},
         "serverInfo": {"name": "dsh-remote", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": "远程节点控制与文件传输：先用 list_nodes 查看在线节点，再用 remote_bash / upload_file / download_file / transfer_file 操作。",
+        "instructions": "先用 list_nodes 查看在线节点，再用 remote_bash / upload_file / download_file / transfer_file 操作。",
     })
 }
 
@@ -99,7 +99,7 @@ fn tools_json() -> Value {
     json!([
         {
             "name": "list_nodes",
-            "description": "列出当前在线的远程节点及其状态",
+            "description": "列出在线节点及其状态",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
@@ -107,49 +107,49 @@ fn tools_json() -> Value {
         },
         {
             "name": "remote_bash",
-            "description": "在指定节点执行一条 bash -c 命令；每次调用都是独立进程，不保留 cd 与 export 状态，超时后整组终止",
+            "description": "在指定节点执行 bash -c 命令；每次独立进程，不保留 cd 与 export，超时整组终止",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "node": {"type": "string", "description": "目标节点标识"},
+                    "node": {"type": "string", "description": "节点标识"},
                     "command": {"type": "string", "description": "要执行的命令"},
-                    "workdir": {"type": "string", "description": "这条命令在节点上的工作目录；省略则用节点上 agent 进程的工作目录，相对路径也基于它"},
-                    "timeout_secs": {"type": "integer", "description": "可选，超时秒数，默认 300"}
+                    "workdir": {"type": "string", "description": "工作目录；省略用节点上 agent 进程的工作目录"},
+                    "timeout_secs": {"type": "integer", "description": "超时秒数，默认 300"}
                 },
                 "required": ["node", "command"]
             }
         },
         {
             "name": "upload_file",
-            "description": "把控制端本机的文件上传到指定节点",
+            "description": "把控制端本机的文件上传到节点",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "node": {"type": "string", "description": "目标节点标识"},
+                    "node": {"type": "string", "description": "节点标识"},
                     "local_path": {"type": "string", "description": "控制端本机的源文件路径"},
                     "remote_path": {"type": "string", "description": "节点上的目标路径"},
-                    "overwrite": {"type": "boolean", "description": "可选，是否覆盖已存在的文件，默认 true"}
+                    "overwrite": {"type": "boolean", "description": "覆盖已存在文件，默认 true"}
                 },
                 "required": ["node", "local_path", "remote_path"]
             }
         },
         {
             "name": "download_file",
-            "description": "从指定节点下载文件到控制端本机",
+            "description": "从节点下载文件到控制端本机",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "node": {"type": "string", "description": "来源节点标识"},
+                    "node": {"type": "string", "description": "节点标识"},
                     "remote_path": {"type": "string", "description": "节点上的源文件路径"},
                     "local_path": {"type": "string", "description": "控制端本机的目标路径"},
-                    "overwrite": {"type": "boolean", "description": "可选，是否覆盖已存在的文件，默认 true"}
+                    "overwrite": {"type": "boolean", "description": "覆盖已存在文件，默认 true"}
                 },
                 "required": ["node", "remote_path", "local_path"]
             }
         },
         {
             "name": "transfer_file",
-            "description": "在两个远程节点之间流式互传文件，数据不绕行控制端磁盘",
+            "description": "两个节点之间流式互传文件，不绕行控制端磁盘",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -157,7 +157,7 @@ fn tools_json() -> Value {
                     "src_path": {"type": "string", "description": "来源节点上的文件路径"},
                     "dst_node": {"type": "string", "description": "目标节点标识"},
                     "dst_path": {"type": "string", "description": "目标节点上的路径"},
-                    "overwrite": {"type": "boolean", "description": "可选，是否覆盖已存在的文件，默认 true"}
+                    "overwrite": {"type": "boolean", "description": "覆盖已存在文件，默认 true"}
                 },
                 "required": ["src_node", "src_path", "dst_node", "dst_path"]
             }
