@@ -89,7 +89,13 @@ struct ExecArgs {
     node: String,
     #[arg(long, value_name = "DIR", help = "工作目录")]
     workdir: Option<String>,
-    #[arg(long, value_name = "SECS", default_value_t = 300, help = "超时秒数")]
+    #[arg(
+        long,
+        value_name = "SECS",
+        default_value_t = 300,
+        value_parser = clap::value_parser!(u64).range(1..=dsh_remote::protocol::MAX_TIMEOUT_SECS),
+        help = "超时秒数（最大 300）"
+    )]
     timeout: u64,
     #[arg(
         value_name = "COMMAND",

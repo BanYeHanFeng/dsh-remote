@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const PROTO_VERSION: u32 = 1;
+pub const MAX_TIMEOUT_SECS: u64 = 300;
 
 pub fn validate_node_id(id: &str) -> anyhow::Result<()> {
     if id.trim().is_empty() {

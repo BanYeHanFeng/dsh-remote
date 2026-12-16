@@ -6,7 +6,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 use crate::actions;
 use crate::ipc::{IpcClient, IpcEvent, IpcRequest, NodeInfo};
-use crate::protocol::{validate_node_id, Failure};
+use crate::protocol::{validate_node_id, Failure, MAX_TIMEOUT_SECS};
 use crate::text;
 
 const DEFAULT_MAX_OUTPUT_CHARS: usize = 16000;
@@ -267,7 +267,7 @@ async fn remote_bash(socket: &Path, args: &Value) -> Result<String, String> {
         .get("timeout_secs")
         .and_then(Value::as_u64)
         .unwrap_or(300)
-        .max(1);
+        .clamp(1, MAX_TIMEOUT_SECS);
 
     let mut client = connect(socket).await?;
     client
