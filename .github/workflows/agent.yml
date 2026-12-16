@@ -1,0 +1,130 @@
+name: 被控端
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: 运行架构
+        type: choice
+        options:
+          - amd64
+          - arm64
+        default: amd64
+      node:
+        description: 节点标识，留空使用 actions-<架构>
+        type: string
+        default: ""
+      connect:
+        description: 接入地址，留空取仓库 Secret/Variable DSH_REMOTE_CONNECT
+        type: string
+        default: ""
+      duration:
+        description: 运行时长（分钟，最长 350）
+        type: number
+        default: 350
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-${{ inputs.node || format('actions-{0}', inputs.arch) }}
+  cancel-in-progress: true
+
+jobs:
+  agent:
+    name: 被控端（${{ inputs.arch }}）
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 355
+    env:
+      ARCH: ${{ inputs.arch }}
+      NODE: ${{ inputs.node }}
+      CONNECT: ${{ inputs.connect || secrets.DSH_REMOTE_CONNECT || vars.DSH_REMOTE_CONNECT }}
+      DURATION: ${{ inputs.duration }}
+    steps:
+      - name: 准备
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PSK: ${{ secrets.DSH_REMOTE_PSK }}
+        run: |
+          set -euo pipefail
+          fail() { printf '错误：%s\n' "$*" >&2; exit 1; }
+          mask() {
+            case "$1" in
+              *$'\n'* | *$'\r'*) fail "敏感值不能包含换行" ;;
+            esac
+            printf '::add-mask::%s\n' "$1"
+          }
+
+          [[ -n "$CONNECT" ]] || fail "缺少接入地址：填写 connect 输入，或设置仓库 Secret/Variable DSH_REMOTE_CONNECT"
+          [[ -n "$PSK" ]] || fail "缺少 PSK：设置仓库 Secret DSH_REMOTE_PSK"
+          mask "$CONNECT"
+          mask "$PSK"
+
+          case "$ARCH" in
+            amd64) target=x86_64 ;;
+            arm64) target=aarch64 ;;
+            *) fail "不支持的架构：$ARCH" ;;
+          esac
+
+          name="$NODE"
+          [[ -n "$name" ]] || name="actions-${ARCH}"
+          [[ "$name" =~ ^[^[:space:]:/]{1,128}$ ]] || fail "节点标识需为 1-128 个不含空白、冒号与斜杠的字符：$name"
+
+          minutes="${DURATION%%.*}"
+          [[ "$minutes" =~ ^[0-9]+$ ]] || fail "运行时长必须是正整数分钟"
+          (( minutes >= 1 )) || fail "运行时长必须大于 0"
+          if (( minutes > 350 )); then
+            minutes=350
+          fi
+
+          tag=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=1" --jq '.[0].tag_name // empty')
+          [[ -n "$tag" ]] || fail "仓库还没有发布，请先运行「发布」工作流"
+          asset="dsh-remote-linux-${target}.tar.zst"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP"
+          tar --zstd -xf "${RUNNER_TEMP}/${asset}" -C "$RUNNER_TEMP" dsh-remote
+          chmod +x "${RUNNER_TEMP}/dsh-remote"
+          "${RUNNER_TEMP}/dsh-remote" --version
+
+          {
+            echo "AGENT_BIN=${RUNNER_TEMP}/dsh-remote"
+            echo "AGENT_NODE=${name}"
+            echo "AGENT_MINUTES=${minutes}"
+          } >> "$GITHUB_ENV"
+          printf '节点 %s（%s）已就绪\n' "$name" "$ARCH"
+
+      - name: 配置 zram swap
+        run: |
+          set -euo pipefail
+          mem_mb=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
+          target_mb=$((mem_mb * 3))
+          echo "内存 ${mem_mb}M，zram 目标 ${target_mb}M"
+          sudo modprobe zram
+          sudo zramctl -f -s "${target_mb}M" -a lz4
+          sudo mkswap -q /dev/zram0 >/dev/null
+          sudo swapon -p 100 /dev/zram0
+          free -h
+          swapon --show
+
+      - name: 运行
+        env:
+          DSH_REMOTE_PSK: ${{ secrets.DSH_REMOTE_PSK }}
+          RUST_LOG: warn
+        run: |
+          set -euo pipefail
+          {
+            echo "### Actions 被控端"
+            echo "- 节点：\`${AGENT_NODE}\`"
+            echo "- 架构：${ARCH}"
+            echo "- 时长：${AGENT_MINUTES} 分钟"
+          } >> "$GITHUB_STEP_SUMMARY"
+          printf '被控端启动，节点标识 %s，取消本工作流即下线\n' "$AGENT_NODE"
+          set +e
+          timeout --kill-after=10 "$(( AGENT_MINUTES * 60 ))" \
+            "$AGENT_BIN" agent --connect "$CONNECT" --id "$AGENT_NODE"
+          code=$?
+          set -e
+          if (( code == 124 || code == 137 )); then
+            code=0
+          fi
+          echo "- 退出码：${code}" >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
