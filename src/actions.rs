@@ -6,6 +6,7 @@ use tokio::process::Command;
 
 const API_ROOT: &str = "https://api.github.com";
 const WORKFLOW_FILE: &str = "agent.yml";
+const DEFAULT_REPO: &str = "BanYeHanFeng/dsh-remote";
 const DEFAULT_REF: &str = "dev";
 
 fn env_first(names: &[&str]) -> Option<String> {
@@ -23,15 +24,42 @@ struct Github {
     git_ref: String,
 }
 
+async fn gh_auth_token() -> Result<String, String> {
+    let output = Command::new("gh")
+        .args(["auth", "token"])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|error| {
+            format!("缺少 GitHub 令牌：设置 DSH_REMOTE_GITHUB_TOKEN，或安装并登录 gh（{error}）")
+        })?;
+    let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() || token.is_empty() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        let suffix = if detail.is_empty() {
+            String::new()
+        } else {
+            format!("：{detail}")
+        };
+        return Err(format!(
+            "缺少 GitHub 令牌：设置 DSH_REMOTE_GITHUB_TOKEN，或执行 gh auth login{suffix}"
+        ));
+    }
+    Ok(token)
+}
+
 impl Github {
-    fn from_env() -> Result<Self, String> {
-        let token = env_first(&["DSH_REMOTE_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"])
-            .ok_or("缺少 GitHub 令牌：设置环境变量 DSH_REMOTE_GITHUB_TOKEN（或 GITHUB_TOKEN）")?;
+    async fn load() -> Result<Self, String> {
+        let token = match env_first(&["DSH_REMOTE_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"]) {
+            Some(token) => token,
+            None => gh_auth_token().await?,
+        };
         if token.contains(|c: char| c.is_whitespace() || c == '"' || c == '\\') {
             return Err("GitHub 令牌包含非法字符".to_string());
         }
         let repo = env_first(&["DSH_REMOTE_GITHUB_REPO", "GITHUB_REPOSITORY"])
-            .ok_or("缺少 GitHub 仓库：设置环境变量 DSH_REMOTE_GITHUB_REPO（owner/repo）")?;
+            .unwrap_or_else(|| DEFAULT_REPO.to_string());
         if !repo.contains('/') || repo.contains(|c: char| c.is_whitespace()) {
             return Err(format!("GitHub 仓库应为 owner/repo：{}", repo));
         }
@@ -46,7 +74,7 @@ impl Github {
 }
 
 pub async fn start_agent(arch: &str, node: &str, minutes: u64) -> Result<(), String> {
-    let github = Github::from_env()?;
+    let github = Github::load().await?;
     let body = json!({
         "ref": github.git_ref,
         "inputs": {
