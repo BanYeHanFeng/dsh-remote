@@ -337,7 +337,7 @@ async fn route(relay: Arc<Relay>, mut stream: Stream) -> Result<()> {
         .context("读取中继流头部失败")?;
     if relay.is_local(&header.target).await {
         tracing::debug!(target = %header.target, "本机节点处理业务流");
-        return node::serve(stream).await;
+        return node::serve(stream).await.map(|_| ());
     }
     tracing::debug!(target = %header.target, "中继流准备转发");
     let session = match relay.agent_session(&header.target).await {

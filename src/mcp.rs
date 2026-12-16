@@ -4,8 +4,9 @@ use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
+use crate::actions;
 use crate::ipc::{IpcClient, IpcEvent, IpcRequest, NodeInfo};
-use crate::protocol::Failure;
+use crate::protocol::{validate_node_id, Failure};
 use crate::text;
 
 const DEFAULT_MAX_OUTPUT_CHARS: usize = 16000;
@@ -91,7 +92,7 @@ fn initialize_result(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": {"tools": {}},
         "serverInfo": {"name": "dsh-remote", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": "先用 list_nodes 查看在线节点，再用 remote_bash / upload_file / download_file / transfer_file 操作。",
+        "instructions": "先用 list_nodes 查看在线节点，再用 remote_bash / upload_file / download_file / transfer_file 操作；Actions 被控端用 actions_agent 启动与停止。",
     })
 }
 
@@ -161,6 +162,20 @@ fn tools_json() -> Value {
                 },
                 "required": ["src_node", "src_path", "dst_node", "dst_path"]
             }
+        },
+        {
+            "name": "actions_agent",
+            "description": "启动或停止 Actions 被控端",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["start", "stop"], "description": "start 启动，stop 停止"},
+                    "arch": {"type": "string", "enum": ["amd64", "arm64"], "description": "运行架构，默认 amd64"},
+                    "minutes": {"type": "integer", "description": "运行时长（分钟），仅 start 使用，默认 350，最大 350"},
+                    "node": {"type": "string", "description": "节点标识，默认 actions-<架构>"}
+                },
+                "required": ["action"]
+            }
         }
     ])
 }
@@ -178,6 +193,7 @@ async fn call_tool(socket: &Path, params: &Value) -> Result<Value, String> {
         "upload_file" => upload_file(socket, &args).await?,
         "download_file" => download_file(socket, &args).await?,
         "transfer_file" => transfer_file(socket, &args).await?,
+        "actions_agent" => actions_agent(socket, &args).await?,
         other => return Err(format!("未知的工具：{}", other)),
     };
     Ok(json!({"content": [{"type": "text", "text": text}], "isError": false}))
@@ -456,6 +472,42 @@ async fn transfer_file(socket: &Path, args: &Value) -> Result<String, String> {
         )),
         IpcEvent::Err { code, message } => Err(failure_text(Failure { code, message })),
         _ => Err("控制端返回了意料之外的响应".to_string()),
+    }
+}
+
+fn actions_target(args: &Value) -> Result<(String, String), String> {
+    let arch = optional(args, "arch").unwrap_or_else(|| "amd64".to_string());
+    if arch != "amd64" && arch != "arm64" {
+        return Err("arch 只能是 amd64 或 arm64".to_string());
+    }
+    let node = optional(args, "node").unwrap_or_else(|| format!("actions-{arch}"));
+    validate_node_id(&node).map_err(|error| format!("{:#}", error))?;
+    Ok((arch, node))
+}
+
+async fn actions_agent(socket: &Path, args: &Value) -> Result<String, String> {
+    let action = required(args, "action")?;
+    let (arch, node) = actions_target(args)?;
+    match action.as_str() {
+        "start" => {
+            let minutes = args
+                .get("minutes")
+                .and_then(Value::as_u64)
+                .unwrap_or(350)
+                .clamp(1, 350);
+            actions::start_agent(&arch, &node, minutes).await?;
+            Ok(text::actions_started(&node, &arch, minutes))
+        }
+        "stop" => {
+            let mut client = connect(socket).await?;
+            let event = exchange(&mut client, &IpcRequest::Shutdown { node: node.clone() }).await?;
+            match event {
+                IpcEvent::Shutdown => Ok(text::actions_stopped(&node)),
+                IpcEvent::Err { code, message } => Err(failure_text(Failure { code, message })),
+                _ => Err("控制端返回了意料之外的响应".to_string()),
+            }
+        }
+        other => Err(format!("action 只能是 start 或 stop：{}", other)),
     }
 }
 

@@ -36,6 +36,9 @@ pub enum IpcRequest {
         dst_path: String,
         overwrite: bool,
     },
+    Shutdown {
+        node: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +73,7 @@ pub enum IpcEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<(String, String)>,
     },
+    Shutdown,
     Err {
         code: ErrorCode,
         message: String,
@@ -83,6 +87,7 @@ impl IpcEvent {
             IpcEvent::Exit { .. }
                 | IpcEvent::Nodes { .. }
                 | IpcEvent::Done { .. }
+                | IpcEvent::Shutdown
                 | IpcEvent::Err { .. }
         )
     }

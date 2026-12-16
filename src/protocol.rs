@@ -202,6 +202,7 @@ pub enum OpRequest {
     Download {
         remote_path: String,
     },
+    Shutdown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,6 +227,7 @@ pub enum OpFrame {
         bytes: u64,
         sha256: String,
     },
+    Shutdown,
     Err {
         code: ErrorCode,
         message: String,

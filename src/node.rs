@@ -13,12 +13,17 @@ use crate::protocol::{Failure, OpFrame, OpRequest};
 use crate::text::ChunkDecoder;
 use crate::transport::Stream;
 
-pub async fn serve(mut stream: Stream) -> Result<()> {
+pub enum Outcome {
+    Finished,
+    Shutdown,
+}
+
+pub async fn serve(mut stream: Stream) -> Result<Outcome> {
     let request: OpRequest = match read_frame(&mut stream).await {
         Ok(request) => request,
         Err(error) => {
             tracing::warn!(error = %format!("{error:#}"), "读取操作请求失败");
-            return Ok(());
+            return Ok(Outcome::Finished);
         }
     };
     match request {
@@ -26,16 +31,30 @@ pub async fn serve(mut stream: Stream) -> Result<()> {
             command,
             workdir,
             timeout_secs,
-        } => run_exec(stream, command, workdir, timeout_secs).await,
+        } => {
+            run_exec(stream, command, workdir, timeout_secs).await;
+            Ok(Outcome::Finished)
+        }
         OpRequest::Upload {
             remote_path,
             size,
             mode,
             overwrite,
-        } => run_upload(stream, remote_path, size, mode, overwrite).await,
-        OpRequest::Download { remote_path } => run_download(stream, remote_path).await,
+        } => {
+            run_upload(stream, remote_path, size, mode, overwrite).await;
+            Ok(Outcome::Finished)
+        }
+        OpRequest::Download { remote_path } => {
+            run_download(stream, remote_path).await;
+            Ok(Outcome::Finished)
+        }
+        OpRequest::Shutdown => {
+            let _ = write_frame(&mut stream, &OpFrame::Shutdown).await;
+            let _ = stream.shutdown().await;
+            tracing::info!("收到退出指令");
+            Ok(Outcome::Shutdown)
+        }
     }
-    Ok(())
 }
 
 async fn run_exec(stream: Stream, command: String, workdir: Option<String>, timeout_secs: u64) {

@@ -57,6 +57,17 @@ pub fn node_line(node_id: &str, via: &str, online_secs: u64) -> String {
     )
 }
 
+pub fn actions_started(node: &str, arch: &str, minutes: u64) -> String {
+    format!(
+        "已触发 Actions 被控端：节点 {}（{}），最长运行 {} 分钟；稍后用 list_nodes 查看上线",
+        node, arch, minutes
+    )
+}
+
+pub fn actions_stopped(node: &str) -> String {
+    format!("已通知节点 {} 退出，其 Actions 工作流将以成功结束", node)
+}
+
 pub fn nodes_empty() -> String {
     "当前没有任何在线节点".to_string()
 }

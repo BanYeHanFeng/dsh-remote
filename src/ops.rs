@@ -48,6 +48,7 @@ pub async fn run(ctl: &Controller, request: IpcRequest, sink: Sink) {
             )
             .await
         }
+        IpcRequest::Shutdown { node } => shutdown(ctl, &node, &sink).await,
     };
 
     if let Err(failure) = outcome {
@@ -123,6 +124,29 @@ async fn exec(
     tokio::time::timeout(guard, relay)
         .await
         .map_err(|_| Failure::new(ErrorCode::Timeout, format!("等待节点 {} 的响应超时", node)))?
+}
+
+async fn shutdown(ctl: &Controller, node: &str, sink: &Sink) -> Result<(), Failure> {
+    let mut stream = ctl.route(node).await?;
+    write_frame(&mut stream, &OpRequest::Shutdown)
+        .await
+        .map_err(|error| {
+            Failure::new(ErrorCode::IoError, format!("发送退出请求失败：{:#}", error))
+        })?;
+    let reply = tokio::time::timeout(Duration::from_secs(15), read_reply(&mut stream, node))
+        .await
+        .map_err(|_| Failure::new(ErrorCode::Timeout, format!("等待节点 {} 的响应超时", node)))??;
+    match reply {
+        OpFrame::Shutdown => {}
+        OpFrame::Err { code, message } => return Err(Failure { code, message }),
+        _ => {
+            return Err(Failure::new(
+                ErrorCode::Internal,
+                "节点返回了意料之外的响应帧",
+            ))
+        }
+    }
+    send(sink, IpcEvent::Shutdown).await
 }
 
 async fn upload(
