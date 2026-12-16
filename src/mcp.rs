@@ -115,7 +115,7 @@ fn tools_json() -> Value {
                     "node": {"type": "string", "description": "节点标识"},
                     "command": {"type": "string", "description": "要执行的命令"},
                     "workdir": {"type": "string", "description": "工作目录；省略用节点上 agent 进程的工作目录"},
-                    "timeout_secs": {"type": "integer", "description": "超时秒数，默认 300"}
+                    "timeout_secs": {"type": "integer", "description": "超时秒数，最大 300"}
                 },
                 "required": ["node", "command"]
             }
@@ -150,7 +150,7 @@ fn tools_json() -> Value {
         },
         {
             "name": "transfer_file",
-            "description": "两个节点之间流式互传文件，不绕行控制端磁盘",
+            "description": "两个节点之间流式互传文件",
             "inputSchema": {
                 "type": "object",
                 "properties": {
