@@ -94,14 +94,30 @@ jobs:
 
       - name: 配置 zram swap
         run: |
-          set -euo pipefail
+          set -uo pipefail
           mem_mb=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
           target_mb=$((mem_mb * 3))
           echo "内存 ${mem_mb}M，zram 目标 ${target_mb}M"
-          sudo modprobe zram
-          sudo zramctl -f -s "${target_mb}M" -a lz4
-          sudo mkswap -q /dev/zram0 >/dev/null
-          sudo swapon -p 100 /dev/zram0
+
+          enabled=0
+          if sudo modprobe zram 2>/dev/null; then
+            dev=$(sudo zramctl -f -s "${target_mb}M" -a lz4 2>/dev/null | tail -n1)
+            if [[ -n "${dev:-}" ]] && sudo mkswap -q "$dev" >/dev/null 2>&1 && sudo swapon -p 100 "$dev" 2>/dev/null; then
+              echo "已启用 zram swap：${dev}"
+              enabled=1
+            fi
+          fi
+
+          if (( enabled == 0 )); then
+            file=/swapfile
+            if sudo fallocate -l 8G "$file" 2>/dev/null && sudo chmod 600 "$file" &&
+              sudo mkswap -q "$file" >/dev/null 2>&1 && sudo swapon "$file" 2>/dev/null; then
+              echo "已启用文件 swap：${file}"
+            else
+              echo "::warning::swap 未能启用，继续运行"
+            fi
+          fi
+
           free -h
           swapon --show
 
